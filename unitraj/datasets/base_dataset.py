@@ -45,7 +45,8 @@ class BaseDataset(Dataset):
 
         for cnt, data_path in enumerate(self.data_path):
             phase, dataset_name = data_path.split('/')[-2],data_path.split('/')[-1]
-            self.cache_path = os.path.join(self.config['cache_path'], dataset_name, phase)
+            # separate cache per model: datasets preprocess into different formats
+            self.cache_path = os.path.join(self.config['cache_path'], self.config['method']['model_name'], dataset_name, phase)
 
             data_usage_this_dataset = self.config['max_data_num'][cnt]
             self.starting_frame = self.config['starting_frame'][cnt]
@@ -436,7 +437,7 @@ class BaseDataset(Dataset):
             if isinstance(v, np.ndarray) and v.dtype == np.float64:
                 ret_dict[k] = v.astype(np.float32)
 
-        if self.config['remove_outliers']: #remove agents that are further away than 5m from the nearest lane at the central time step -> filtering step done in fmae/emp data preprocessing
+        if self.config.get('remove_outliers', False): #remove agents that are further away than 5m from the nearest lane at the central time step -> filtering step done in fmae/emp data preprocessing
             lane_samples = torch.from_numpy(map_polylines_data[..., :2]).view(-1, 2)
             distances_to_nearest_lane = torch.cdist(torch.from_numpy(ret_dict["obj_trajs_pos"][:, 1:, self.config["past_len"]-1, :2]).float().cuda(), lane_samples.float().cuda()).min(dim=-1).values.cpu() #do calculation on GPU, on CPU it runs into timeout for EMP -> bug?
             ret_dict["obj_trajs_mask"][:, 1:] = np.array(torch.where(

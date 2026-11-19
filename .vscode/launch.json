@@ -1,0 +1,17 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "SMART quick run",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/unitraj/train.py",
+      "cwd": "${workspaceFolder}/unitraj",
+      "python": "/Users/angelaliu/miniconda3/envs/unitraj/bin/python",
+      "args": ["method=SMART", "method.max_epochs=1", "limit_train_batches=3", "limit_val_batches=1"],
+      "env": {"WANDB_MODE": "disabled"},
+      "justMyCode": false,
+      "console": "integratedTerminal"
+    }
+  ]
+}

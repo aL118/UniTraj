@@ -81,3 +81,6 @@ map_range: 100
 max_num_roads: 768
 max_points_per_lane: 30
 manually_split_lane: False
+
+# validation metric for checkpointing (train.py defaults to val/brier_fde)
+ckpt_monitor: val_minFDE

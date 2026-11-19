@@ -11,6 +11,8 @@ from pytorch_lightning.callbacks import ModelCheckpoint  # Import ModelCheckpoin
 import hydra
 from omegaconf import OmegaConf
 import os
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 
 @hydra.main(version_base=None, config_path="configs", config_name="config")
@@ -29,9 +31,15 @@ def train(cfg):
 
     call_backs = []
 
+    # SMART logs different metrics, so the monitored key can be set per method
+    monitor = cfg.get('ckpt_monitor', 'val/brier_fde')
+    # when this run started, US Eastern time; first in the name so sorting by name = oldest to newest run
+    run_start = datetime.now(ZoneInfo('America/New_York')).strftime('%Y-%m-%d_%H-%M-%S')
     checkpoint_callback = ModelCheckpoint(
-        monitor='val/brier_fde',  # Replace with your validation metric
-        filename='{epoch}-{val/brier_fde:.2f}',
+        monitor=monitor,  # Replace with your validation metric
+        # a "/" in the metric name (val/brier_fde) would make a new sub-folder per epoch, so write it as "_"
+        filename=f'{run_start}_{cfg.method.model_name}_epoch={{epoch}}-{monitor.replace("/", "_")}={{{monitor}:.2f}}',
+        auto_insert_metric_name=False,  # the names are written out above
         save_top_k=1,
         mode='min',  # 'min' for loss/error, 'max' for accuracy
         dirpath=f'./unitraj_ckpt/{cfg.exp_name}'
@@ -52,6 +60,8 @@ def train(cfg):
         logger=None if cfg.debug else WandbLogger(project="unitraj", name=cfg.exp_name, id=cfg.exp_name),
         devices=1 if cfg.debug else cfg.devices,
         gradient_clip_val=cfg.method.grad_clip_norm,
+        limit_train_batches=cfg.limit_train_batches,
+        limit_val_batches=cfg.limit_val_batches,
         # accumulate_grad_batches=cfg.method.Trainer.accumulate_grad_batches,
         accelerator="cpu" if cfg.debug else "gpu",
         profiler="simple",
@@ -69,4 +79,17 @@ def train(cfg):
 
 
 if __name__ == '__main__':
+    # --val: validate on a DIFFERENT scene than training (default: train and val are the same 61 samples).
+    # data_samples/nuscenes has 2 scenes: folders 0-5 = scene-0103, 7 = scene-0916, 6 = both (left out).
+    # Hydra rejects unknown "--" flags, so take it out and add the equivalent overrides instead.
+    import sys
+    if '--val' in sys.argv:
+        sys.argv.remove('--val')
+        train_dirs = [f'data_samples/nuscenes/nuscenes_{i}' for i in range(6)]
+        sys.argv += [f'train_data_path=[{",".join(train_dirs)}]',
+                     'val_data_path=[data_samples/nuscenes/nuscenes_7]',
+                     f'max_data_num=[{",".join(["null"] * len(train_dirs))}]',  # one entry per train folder
+                     f'starting_frame=[{",".join(["0"] * len(train_dirs))}]']
     train()
+
+# python train.py method=SMART method.max_epochs=1 limit_train_batches=3 limit_val_batches=1

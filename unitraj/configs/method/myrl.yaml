@@ -1,0 +1,19 @@
+# common
+model_name: myrl
+num_modes: 6 # K rollouts per sample
+
+# train
+max_epochs: 100
+learning_rate: 0.0005
+train_batch_size: 64
+eval_batch_size: 64
+grad_clip_norm: 5
+hidden_dim: 64
+
+# data related (read by BaseDataset)
+max_num_agents: 15
+map_range: 100
+max_num_roads: 256
+max_points_per_lane: 20
+manually_split_lane: False
+num_actions: 5
