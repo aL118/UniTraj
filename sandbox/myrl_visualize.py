@@ -3,9 +3,10 @@
     python myrl_visualize.py                      # newest checkpoint that fits the current myrl.py, 6 samples
     python myrl_visualize.py --samples 9 --seed 1
     python myrl_visualize.py --ckpt unitraj_ckpt/test/epoch=28-val/brier_fde=7.74-v1.ckpt --version v1
+    python myrl_visualize.py --val                # only the validation scene of train.py --val (folder 7)
 
 --version picks the model code: current = unitraj/models/myrl/myrl.py (default),
-v1 .. v4 = sandbox/practice/myrl_solution_v1.py .. _v4.py, for checkpoints trained with older versions.
+v1 .. v5 = sandbox/practice/myrl_solution_v1.py .. _v5.py, for checkpoints trained with older versions.
 
 Each panel is one sample, in the focal agent's frame (it is at (0, 0) facing +x):
 grey map, light grey other agents' history, black dotted focal history,
@@ -30,7 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 UNITRAJ = os.path.join(HERE, "..", "unitraj")
 
 
-def load(ckpt_path, version="current"):
+def load(ckpt_path, version="current", val=False):
     """Config, validation dataset and MyRL model with the checkpoint's weights.
     ckpt_path None = the newest checkpoint under unitraj/unitraj_ckpt that fits the CURRENT myrl.py
     (SMART checkpoints and older MyRL versions, e.g. v1 with 4 inputs, are skipped)."""
@@ -42,7 +43,9 @@ def load(ckpt_path, version="current"):
         from models import build_model
         from datasets import build_dataset
         with hydra.initialize(version_base=None, config_path="../unitraj/configs"):  # relative to this file
-            cfg = hydra.compose("config", overrides=["method=myrl"])
+            # val: only folder 7 (scene-0916), the validation set of train.py --val; default: all 61 samples
+            overrides = ["method=myrl"] + (["val_data_path=[data_samples/nuscenes/nuscenes_7]"] if val else [])
+            cfg = hydra.compose("config", overrides=overrides)
         OmegaConf.set_struct(cfg, False)
         cfg = OmegaConf.merge(cfg, cfg.method)
         dataset = build_dataset(cfg, val=True)
@@ -154,14 +157,16 @@ def main():
     parser.add_argument("--ckpt", default=None, help="checkpoint, relative to unitraj/ or absolute (default: newest MyRL one)")
     parser.add_argument("--samples", type=int, default=6, help="how many samples (panels) to plot")
     parser.add_argument("--seed", type=int, default=0, help="seed for picking samples and sampling rollouts")
-    parser.add_argument("--version", default="current", choices=["current", "v1", "v2", "v3", "v4"],
+    parser.add_argument("--version", default="current", choices=["current", "v1", "v2", "v3", "v4", "v5"],
                         help="model code the checkpoint was trained with (see top of file)")
+    parser.add_argument("--val", action="store_true",
+                        help="only plot the validation scene of train.py --val (default: all 61 samples)")
     parser.add_argument("--out", default=os.path.join(HERE, "myrl_rollout.png"))
     args = parser.parse_args()
     args.out = os.path.abspath(args.out)  # resolve before load() changes the working directory
     ckpt_path = os.path.join(UNITRAJ, args.ckpt) if args.ckpt and not os.path.isabs(args.ckpt) else args.ckpt
 
-    cfg, dataset, model, epoch, ckpt_path = load(ckpt_path, args.version)
+    cfg, dataset, model, epoch, ckpt_path = load(ckpt_path, args.version, args.val)
     torch.manual_seed(args.seed)
     idx = torch.randperm(len(dataset))[:args.samples].tolist()
     inputs = dataset.collate_fn([dataset[i] for i in idx])["input_dict"]

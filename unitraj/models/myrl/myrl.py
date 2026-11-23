@@ -8,6 +8,8 @@ Rule: the observation may only contain the PAST (history, later the map); the re
   v4 (accel):      obs = [pos, vel, history]; the action is an ACCELERATION (ax, ay) in m/s^2.
                    The car keeps a velocity: the action changes the velocity, the velocity moves the car.
                    Noise now bends the speed instead of the position -> smooth paths.
+  v5 (map):        obs += the N lane points nearest to the car's CURRENT position, relative to it, each with
+                   its lane direction. Recomputed every step: a sensor that moves with the car.
 
 Same idea as practice/simple_pg_nogym.py, with UniTraj data:
   PointEnv.goal  -> the focal agent's logged final position (reward only)
@@ -53,11 +55,20 @@ class MyRL(BaseModel):
         # TODO (v4): self.dt = the time between two frames, in seconds. The data is recorded at 10 frames per second.
         #            (needed to turn m/s^2 into m/s, and m/s into metres, per frame)
         self.dt = .1
+        # TODO (v5): two map-sensor settings
+        #            self.lane_stride = 5: lane points in the data are ~1 m apart, and there are ~57 of them within
+        #              10 m of the car (nuScenes lanes overlap a lot). Keeping every 5th point (~5 m apart) lets a
+        #              few points cover more road ahead.
+        #            self.num_lane_pts = 32: how many of the nearest (kept) points the policy sees, ~15 m around the car.
+        self.lane_stride = 5
+        self.num_lane_pts = 32
         # ===== 1. POLICY NETWORK (practice: logits_net) =====
         # TODO (v2): obs_dim = pos (2 numbers) + the focal agent's history (config['past_len'] frames, xy each)
         # TODO (v4): the policy now also sees the car's CURRENT velocity (vx, vy). Without it, it can't know
         #            whether to speed up or slow down. Count those numbers in obs_dim too.
-        obs_dim = 2 + 2 * config['past_len'] + 2
+        # TODO (v5): the policy also sees num_lane_pts points, 4 numbers each: (x, y) relative to the car + the lane's
+        #            direction there (dir_x, dir_y). Add them to obs_dim (use the setting, not a hard-coded 32).
+        obs_dim = 2 + 2 * config['past_len'] + 2 + 4 * self.num_lane_pts
         hidden_dim = config['hidden_dim']
         # TODO (v3): replace logits_net with self.mean_net = mlp(...): same input, but the output is the MEAN of
         #            (dx, dy) in metres per frame -> 2 numbers (not one per move; num_actions is no longer used)
@@ -109,11 +120,59 @@ class MyRL(BaseModel):
         vel = inputs['obj_trajs'][torch.arange(B), focal, -1, -4:-2]
         # TODO (v4): vel -> (B*K, 2), the same way hist and pos line up with the K rollouts
         vel = vel.repeat_interleave(K, 0)
+
+        # ===== 2c. MAP (v5): prepare the lane points once; the loop picks the nearest ones every step =====
+        # Data: inputs['map_polylines'] is (B, 256 polylines, 20 points, 29 features), already in the focal
+        #   agent's frame (car at (0, 0) facing +x), like obj_trajs. One polyline = a ~20 m piece of a lane or line.
+        #   features [0:2] = (x, y) of the point
+        #            [3:5] = (dir_x, dir_y), the direction the lane runs at that point, a unit vector, e.g. [-0.94, 0.34]
+        #            [9:29] = one-hot TYPE: 20 numbers, all 0 except a 1 at the type number.
+        #                     Types 1-3 = lane centre lines (what we want); 6-13 = painted lines, 15-16 = road edges, ...
+        #   inputs['map_polylines_mask'] is (B, 256, 20): True = real point, False = padding (zeros, not a place on the map)
+        #   (sandbox/practice/inspect_inputs.py prints a polyline's points and type)
+        # TODO (v5): mp (B, 256, 4, 29) = map_polylines with only every self.lane_stride-th point (along the POINT dim)
+        #            mp_mask (B, 256, 4) = the same points of map_polylines_mask, as booleans (.bool())
+        #            hint: a slice can take a step, like range(0, 20, 5); leave the other dims whole
+        mp = inputs['map_polylines'][:, :, ::self.lane_stride] # ex: [[[1,2,3,4]]] -> [:,:,::2] -> [[[1,3]]]
+        mp_mask = inputs['map_polylines_mask'][:, :, ::self.lane_stride].bool()
+        # TODO (v5): lane_type (B, 256, 4) = the type NUMBER of each point, from its one-hot features
+        #            e.g. one-hot [0, 0, 1, 0, ...] -> 2. hint: which position holds the biggest value?
+        lane_type = mp[..., 9:29].argmax(dim=-1)
+        # TODO (v5): is_lane (B, 256, 4) = True where the point is real AND its type is 1, 2 or 3
+        #            hint: booleans combine with & (and); comparisons like (x >= 1) give booleans
+        is_lane = mp_mask & (lane_type >= 1) & (lane_type <= 3)
+        # TODO (v5): lane_xy (B, P, 2) and lane_dir (B, P, 2) = the (x, y) and (dir_x, dir_y) features,
+        #            with the polyline and point dims merged into one list of P = 256*4 points  (is_lane too: (B, P))
+        #            hint: flatten can merge a RANGE of dims, here dims 1 and 2
+        lane_xy = mp[..., 0:2].flatten(1, 2)
+        lane_dir = mp[..., 3:5].flatten(1, 2)
+        is_lane = is_lane.flatten(1, 2)
+        # TODO (v5): lane_xy, lane_dir, is_lane -> one copy per rollout, B*K rows, the same way as hist and vel
+        lane_xy = lane_xy.repeat_interleave(K, 0)
+        lane_dir = lane_dir.repeat_interleave(K, 0)
+        is_lane = is_lane.repeat_interleave(K, 0)
+        # TODO (v5): rows (B*K, 1) = the row numbers 0..B*K-1 as a column, on pos's device. Used in the loop to pick
+        #            a DIFFERENT set of points for every row: the (B*K, 1) column pairs up with a (B*K, N) table of
+        #            point numbers, the same paired-indexing idea as obj[torch.arange(B), focal], one dim wider.
+        rows = torch.arange(0, B*K, device=pos.device)[:, None]
         traj, log_prob = [], 0.0
         for t in range(self.future_len):
             # TODO (v2): obs (B*K, obs_dim) = [pos, hist] concatenated, divided by self.obs_scale
             # TODO (v4): add vel to the observation (it must match the obs_dim you counted)
-            obs = torch.cat([pos, hist, vel], dim=-1) / self.obs_scale
+            # TODO (v5): the map sensor, every step, because pos changes:
+            #   rel (B*K, P, 2) = every lane point's (x, y) MINUS the car's pos  (pos is (B*K, 2): give it a size-1 dim)
+            #                     e.g. a point at (12, -3) seen from pos (10, 0) -> (2, -3): 2 m ahead, 3 m right
+            #   dist (B*K, P)   = length of each rel vector; padding / non-lane points must never count as "nearest":
+            #                     hint: replace their distance with infinity (masked_fill, float('inf')) using is_lane
+            #   idx (B*K, N)    = the point NUMBERS (indices into P, not distances) of the N smallest distances
+            #                     hint: topk finds the largest k; it has an option for the smallest
+            #   near (B*K, N, 4) = rel and lane_dir at those points, side by side (use rows + idx to pick them)
+            #   then add near to obs as one flat row per rollout (N*4 numbers), matching obs_dim
+            rel = lane_xy - pos[:, None]
+            dist = rel.norm(dim=-1).masked_fill(~is_lane, float('inf'))
+            idx = dist.topk(self.num_lane_pts, dim=-1, largest=False).indices
+            near = torch.cat([rel[rows, idx], lane_dir[rows, idx]], dim=-1)
+            obs = torch.cat([pos, hist, vel, near.flatten(1)], dim=-1) / self.obs_scale
             # TODO: dist = policy at obs; act = a sample from it          (practice: get_action, but keep it a tensor: no .item())
             dist = self.get_policy(obs)
             act = dist.sample()

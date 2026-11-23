@@ -7,6 +7,8 @@ Rule: the observation may only contain the PAST (history, later the map); the re
   v3 (continuous): same obs; actions are a Gaussian (dx, dy) instead of 5 grid moves
   v4 (accel):      obs = [pos, vel, history]; the action is an ACCELERATION (ax, ay) in m/s^2,
                    vel = vel + a*dt, pos = pos + vel*dt  -> momentum makes the paths smooth
+  v5 (map):        obs += the N lane points nearest to the car's CURRENT position, each (x, y, dir_x, dir_y),
+                   relative to the car, recomputed every step (a sensor that moves with the car)
 
 Same idea as practice/simple_pg_nogym.py, with UniTraj data:
   PointEnv.goal  -> the focal agent's logged final position (reward only)
@@ -47,10 +49,13 @@ class MyRL(BaseModel):
         # v4: each step the policy outputs an acceleration (ax, ay) in m/s^2, sampled from a Gaussian.
         # The car keeps a velocity; the acceleration changes it, the velocity moves the car.
         self.dt = 0.1  # seconds per frame (UniTraj data is 10 Hz)
+        # v5: map sensor. Lane points are ~1 m apart; keep every 5th (~5 m apart) so N points see ~15 m around the car
+        self.lane_stride = 5
+        self.num_lane_pts = 32
         self.obs_scale = 10.0  # positions are tens of metres; divide obs by this so the tanh MLP isn't saturated
 
         # ===== 1. POLICY NETWORK =====
-        obs_dim = 4 + 2 * config['past_len']  # [x, y, vx, vy] + the focal agent's past xy (21 frames -> 42 numbers)
+        obs_dim = 4 + 2 * config['past_len'] + 4 * self.num_lane_pts  # [x, y, vx, vy] + past xy + N x (x, y, dir_x, dir_y)
         hidden_dim = config['hidden_dim']
         self.mean_net = mlp(sizes=[obs_dim] + [hidden_dim] + [2])  # -> mean of (ax, ay)
         # spread of the Gaussian: one learned number per action dim, the same for every observation.
@@ -82,9 +87,28 @@ class MyRL(BaseModel):
         vel = inputs['obj_trajs'][torch.arange(B), focal, -1, -4:-2]  # (B, 2) e.g. [7.32, 0.01] = 7.3 m/s forward
         vel = vel.repeat_interleave(K, dim=0)               # (B*K, 2)
 
+        # v5: lane points. map_polylines (B, 256 polylines, 20 points, 29 features):
+        #   [0:2] x, y   [3:5] direction of the lane at that point (unit vector)   [9:29] one-hot type, 1-3 = lane centre
+        mp = inputs['map_polylines'][:, :, ::self.lane_stride]                  # (B, 256, 4, 29) every 5th point
+        mp_mask = inputs['map_polylines_mask'][:, :, ::self.lane_stride].bool()  # (B, 256, 4) False = padding
+        lane_type = mp[..., 9:29].argmax(-1)                                    # (B, 256, 4) type number
+        is_lane = mp_mask & (lane_type >= 1) & (lane_type <= 3)                 # (B, 256, 4)
+        lane_xy = mp[..., 0:2].flatten(1, 2)                                    # (B, P, 2), P = 256*4 points
+        lane_dir = mp[..., 3:5].flatten(1, 2)                                   # (B, P, 2)
+        is_lane = is_lane.flatten(1, 2)                                         # (B, P)
+        lane_xy = lane_xy.repeat_interleave(K, dim=0)                           # (B*K, P, 2)
+        lane_dir = lane_dir.repeat_interleave(K, dim=0)
+        is_lane = is_lane.repeat_interleave(K, dim=0)
+        rows = torch.arange(B * K, device=pos.device)[:, None]                  # (B*K, 1) for paired indexing below
+
         traj, log_prob = [], 0.0
         for t in range(self.future_len):
-            obs = torch.cat([pos, vel, hist], dim=-1) / self.obs_scale  # (B*K, obs_dim)
+            # v5: the N lane points nearest to where the car is NOW, relative to it
+            rel = lane_xy - pos[:, None]                                         # (B*K, P, 2)
+            dist = rel.norm(dim=-1).masked_fill(~is_lane, float('inf'))         # (B*K, P) padding is never nearest
+            idx = dist.topk(self.num_lane_pts, dim=-1, largest=False).indices   # (B*K, N) point numbers, nearest first
+            near = torch.cat([rel[rows, idx], lane_dir[rows, idx]], dim=-1)     # (B*K, N, 4)
+            obs = torch.cat([pos, vel, hist, near.flatten(1)], dim=-1) / self.obs_scale  # (B*K, obs_dim)
             # dist = policy at obs; act = a sample from it          (practice: get_action, but keep it a tensor: no .item())
             dist = self.get_policy(obs)
             act = dist.sample()
