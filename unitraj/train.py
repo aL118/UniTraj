@@ -2,12 +2,12 @@ import pytorch_lightning as pl
 import torch
 
 torch.set_float32_matmul_precision('medium')
-from pytorch_lightning.loggers import WandbLogger
+from pytorch_lightning.loggers import WandbLogger, TensorBoardLogger
 from torch.utils.data import DataLoader
 from models import build_model
 from datasets import build_dataset
 from utils.utils import set_seed, find_latest_checkpoint
-from pytorch_lightning.callbacks import ModelCheckpoint  # Import ModelCheckpoint
+from pytorch_lightning.callbacks import ModelCheckpoint, EarlyStopping
 import hydra
 from omegaconf import OmegaConf
 import os
@@ -35,6 +35,9 @@ def train(cfg):
     monitor = cfg.get('ckpt_monitor', 'val/brier_fde')
     # when this run started, US Eastern time; first in the name so sorting by name = oldest to newest run
     run_start = datetime.now(ZoneInfo('America/New_York')).strftime('%Y-%m-%d_%H-%M-%S')
+    # under SLURM, start the name with the job name (e.g. train_myrl_short)
+    if os.environ.get('SLURM_JOB_NAME'):
+        run_start = f"{os.environ['SLURM_JOB_NAME']}_{run_start}"
     checkpoint_callback = ModelCheckpoint(
         monitor=monitor,  # Replace with your validation metric
         # a "/" in the metric name (val/brier_fde) would make a new sub-folder per epoch, so write it as "_"
@@ -47,6 +50,11 @@ def train(cfg):
 
     call_backs.append(checkpoint_callback)
 
+    # stop when the monitored val metric hasn't improved for `early_stop_patience` epochs (null/0 disables)
+    patience = cfg.get('early_stop_patience', 10)
+    if patience:
+        call_backs.append(EarlyStopping(monitor=monitor, mode='min', patience=patience, verbose=True))
+
     train_loader = DataLoader(
         train_set, batch_size=train_batch_size, num_workers=cfg.load_num_workers, drop_last=False,
         collate_fn=train_set.collate_fn)
@@ -57,7 +65,9 @@ def train(cfg):
 
     trainer = pl.Trainer(
         max_epochs=cfg.method.max_epochs,
-        logger=None if cfg.debug else WandbLogger(project="unitraj", name=cfg.exp_name, id=cfg.exp_name),
+        # TensorBoard by default (view with: tensorboard --logdir lightning_logs); wandb only if use_wandb=True
+        logger=WandbLogger(project="unitraj", name=cfg.exp_name, id=cfg.exp_name) if cfg.get('use_wandb', False)
+        else TensorBoardLogger(save_dir='lightning_logs', name=cfg.exp_name),
         devices=1 if cfg.debug else cfg.devices,
         gradient_clip_val=cfg.method.grad_clip_norm,
         limit_train_batches=cfg.limit_train_batches,

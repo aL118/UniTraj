@@ -69,10 +69,11 @@ class BaseDataset(Dataset):
                     data_splits = np.array_split(summary_list, process_num)
 
                     data_splits = [(data_path, mapping, list(data_splits[i]), dataset_name) for i in range(process_num)]
-                    # save the data_splits in a tmp directory
-                    os.makedirs('tmp', exist_ok=True)
+                    # save the data_splits in a tmp directory inside this cache, so runs with different caches don't share it
+                    tmp_dir = os.path.join(self.cache_path, 'tmp')
+                    os.makedirs(tmp_dir, exist_ok=True)
                     for i in range(process_num):
-                        with open(os.path.join('tmp', '{}.pkl'.format(i)), 'wb') as f:
+                        with open(os.path.join(tmp_dir, '{}.pkl'.format(i)), 'wb') as f:
                             pickle.dump(data_splits[i], f)
 
                     # results = self.process_data_chunk(0)
@@ -108,7 +109,7 @@ class BaseDataset(Dataset):
         print('Data loaded')
 
     def process_data_chunk(self, worker_index):
-        with open(os.path.join('tmp', '{}.pkl'.format(worker_index)), 'rb') as f:
+        with open(os.path.join(self.cache_path, 'tmp', '{}.pkl'.format(worker_index)), 'rb') as f:
             data_chunk = pickle.load(f)
         file_list = {}
         data_path, mapping, data_list, dataset_name = data_chunk

@@ -161,6 +161,7 @@ class NATLayer(nn.Module):
         norm_layer=nn.LayerNorm,
     ):
         super().__init__()
+        assert attn_drop == 0.0, "installed natten has no attention dropout"
         self.dim = dim
         self.num_heads = num_heads
         self.mlp_ratio = mlp_ratio
@@ -173,7 +174,7 @@ class NATLayer(nn.Module):
             num_heads=num_heads,
             qkv_bias=qkv_bias,
             qk_scale=qk_scale,
-            attn_drop=attn_drop,
+            # the installed natten (0.21) has no attn_drop; it is always 0.0 here, so leaving it out changes nothing
             proj_drop=drop,
         )
 

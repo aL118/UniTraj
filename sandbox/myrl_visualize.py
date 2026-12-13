@@ -6,7 +6,7 @@
     python myrl_visualize.py --val                # only the validation scene of train.py --val (folder 7)
 
 --version picks the model code: current = unitraj/models/myrl/myrl.py (default),
-v1 .. v5 = sandbox/practice/myrl_solution_v1.py .. _v5.py, for checkpoints trained with older versions.
+v1 .. v7 = sandbox/practice/myrl_solution_v1.py .. _v7.py, for checkpoints trained with older versions.
 
 Each panel is one sample, in the focal agent's frame (it is at (0, 0) facing +x):
 grey map, light grey other agents' history, black dotted focal history,
@@ -157,7 +157,7 @@ def main():
     parser.add_argument("--ckpt", default=None, help="checkpoint, relative to unitraj/ or absolute (default: newest MyRL one)")
     parser.add_argument("--samples", type=int, default=6, help="how many samples (panels) to plot")
     parser.add_argument("--seed", type=int, default=0, help="seed for picking samples and sampling rollouts")
-    parser.add_argument("--version", default="current", choices=["current", "v1", "v2", "v3", "v4", "v5"],
+    parser.add_argument("--version", default="current", choices=["current", "v1", "v2", "v3", "v4", "v5", "v6", "v7"],
                         help="model code the checkpoint was trained with (see top of file)")
     parser.add_argument("--val", action="store_true",
                         help="only plot the validation scene of train.py --val (default: all 61 samples)")

@@ -3,9 +3,11 @@ exp_name: 'test' # name that will be used in wandb
 ckpt_path: null # checkpoint path, used for evaluation
 seed: 42 # random seed
 debug: True # debug mode, will use cpu only
+use_wandb: False # log to wandb instead of TensorBoard (needs `wandb login`)
 devices: [ 0 ] # gpu ids
 limit_train_batches: 1.0 # fraction (float) or number (int) of train batches per epoch; lower for quick runs
 limit_val_batches: 1.0 # fraction (float) or number (int) of val batches per epoch; lower for quick runs
+early_stop_patience: 10 # stop if val metric does not improve for this many epochs; null or 0 to disable
 
 # data related
 load_num_workers: 0 # number of workers for loading data

@@ -16,3 +16,4 @@
 *.so
 unitraj/models/fmae/pretrained_weights/mae_pretrain_vod_56.ckpt
 /unitraj/unitraj_ckpt
+**/logs
